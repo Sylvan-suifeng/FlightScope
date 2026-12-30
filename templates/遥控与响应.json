@@ -1,0 +1,63 @@
+{
+  "plots": [
+    {
+      "title": "遥控输入",
+      "curves": [
+        {
+          "key": "manual_control_setpoint.roll",
+          "color": "#28ddc4",
+          "alias": "manual_control_setpoint / roll",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "manual_control_setpoint.pitch",
+          "color": "#ffb760",
+          "alias": "manual_control_setpoint / pitch",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "manual_control_setpoint.yaw",
+          "color": "#7baaff",
+          "alias": "manual_control_setpoint / yaw",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "manual_control_setpoint.throttle",
+          "color": "#ee80b9",
+          "alias": "manual_control_setpoint / throttle",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "角速度",
+      "curves": [
+        {
+          "key": "vehicle_angular_velocity.xyz[0]",
+          "color": "#28ddc4",
+          "alias": "角速度 / xyz[0]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[1]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[1]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[2]",
+          "color": "#7baaff",
+          "alias": "角速度 / xyz[2]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

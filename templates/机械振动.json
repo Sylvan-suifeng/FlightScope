@@ -1,0 +1,56 @@
+{
+  "plots": [
+    {
+      "title": "角速度",
+      "curves": [
+        {
+          "key": "sensor_gyro.x",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / x",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_gyro.y",
+          "color": "#ffb760",
+          "alias": "sensor_gyro / y",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_gyro.z",
+          "color": "#7baaff",
+          "alias": "sensor_gyro / z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "加速度",
+      "curves": [
+        {
+          "key": "sensor_accel.x",
+          "color": "#28ddc4",
+          "alias": "sensor_accel / x",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_accel.y",
+          "color": "#ffb760",
+          "alias": "sensor_accel / y",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_accel.z",
+          "color": "#7baaff",
+          "alias": "sensor_accel / z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

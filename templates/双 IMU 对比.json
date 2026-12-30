@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "陀螺仪 X · 实例 0 / 1",
+      "curves": [
+        {
+          "key": "sensor_gyro.x",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / x",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_gyro#1.x",
+          "color": "#ffb760",
+          "alias": "sensor_gyro#1 / x",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "陀螺仪 Y · 实例 0 / 1",
+      "curves": [
+        {
+          "key": "sensor_gyro.y",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / y",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_gyro#1.y",
+          "color": "#ffb760",
+          "alias": "sensor_gyro#1 / y",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "陀螺仪 Z · 实例 0 / 1",
+      "curves": [
+        {
+          "key": "sensor_gyro.z",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / z",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "sensor_gyro#1.z",
+          "color": "#ffb760",
+          "alias": "sensor_gyro#1 / z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

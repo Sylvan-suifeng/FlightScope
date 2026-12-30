@@ -1,0 +1,82 @@
+{
+  "plots": [
+    {
+      "title": "水平速度 · m/s",
+      "curves": [
+        {
+          "key": "trajectory_setpoint.velocity[0]",
+          "color": "#28ddc4",
+          "alias": "trajectory_setpoint / velocity[0]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "trajectory_setpoint.velocity[1]",
+          "color": "#ffb760",
+          "alias": "trajectory_setpoint / velocity[1]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.vx",
+          "color": "#7baaff",
+          "alias": "位置 / vx",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.vy",
+          "color": "#ee80b9",
+          "alias": "位置 / vy",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "目标 / 控制 / 反馈 Z ↓ m",
+      "curves": [
+        {
+          "key": "trajectory_setpoint.position[2]",
+          "color": "#28ddc4",
+          "alias": "trajectory_setpoint / position[2]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position_setpoint.z",
+          "color": "#ffb760",
+          "alias": "位置目标 / z",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.z",
+          "color": "#7baaff",
+          "alias": "位置 / z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "航向角速度 · rad/s",
+      "curves": [
+        {
+          "key": "trajectory_setpoint.yawspeed",
+          "color": "#28ddc4",
+          "alias": "trajectory_setpoint / yawspeed",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[2]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[2]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

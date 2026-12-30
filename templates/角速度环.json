@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "滚转 Roll  ·  rad/s",
+      "curves": [
+        {
+          "key": "vehicle_rates_setpoint.roll",
+          "color": "#28ddc4",
+          "alias": "目标 / roll",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[0]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[0]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "俯仰 Pitch  ·  rad/s",
+      "curves": [
+        {
+          "key": "vehicle_rates_setpoint.pitch",
+          "color": "#28ddc4",
+          "alias": "目标 / pitch",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[1]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[1]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "偏航 Yaw  ·  rad/s",
+      "curves": [
+        {
+          "key": "vehicle_rates_setpoint.yaw",
+          "color": "#28ddc4",
+          "alias": "目标 / yaw",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[2]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[2]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "初始化 Python 环境",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "scripts/setup.sh"
+      ],
+      "windows": {
+        "command": "python.exe",
+        "args": [
+          "scripts/windows.py",
+          "setup"
+        ]
+      },
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
+      }
+    },
+    {
+      "label": "运行 FlightScope",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": [
+        "src/main.py"
+      ],
+      "windows": {
+        "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+        "args": [
+          "src/main.py"
+        ]
+      },
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
+      }
+    },
+    {
+      "label": "打包 Windows EXE",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "scripts/build-windows.sh"
+      ],
+      "windows": {
+        "command": "python.exe",
+        "args": [
+          "scripts/windows.py",
+          "build"
+        ]
+      },
+      "problemMatcher": [],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONUTF8": "1"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

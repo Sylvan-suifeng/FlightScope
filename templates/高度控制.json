@@ -1,0 +1,56 @@
+{
+  "plots": [
+    {
+      "title": "本地 Z · m",
+      "curves": [
+        {
+          "key": "height_conversion.converted_z",
+          "color": "#28ddc4",
+          "alias": "换算目标 ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_conversion.applied_z",
+          "color": "#ffb760",
+          "alias": "限幅目标 ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.z",
+          "color": "#7baaff",
+          "alias": "位置 / z",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position_setpoint.z",
+          "color": "#ee80b9",
+          "alias": "位置目标 / z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "垂向速度 · m/s",
+      "curves": [
+        {
+          "key": "vehicle_local_position.vz",
+          "color": "#28ddc4",
+          "alias": "位置 / vz",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position_setpoint.vz",
+          "color": "#ffb760",
+          "alias": "位置目标 / vz",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

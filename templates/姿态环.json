@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "姿态环 / roll",
+      "curves": [
+        {
+          "key": "vehicle_attitude_setpoint.roll",
+          "color": "#28ddc4",
+          "alias": "目标姿态 / roll",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_attitude.roll",
+          "color": "#ffb760",
+          "alias": "姿态 / roll",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "姿态环 / pitch",
+      "curves": [
+        {
+          "key": "vehicle_attitude_setpoint.pitch",
+          "color": "#28ddc4",
+          "alias": "目标姿态 / pitch",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_attitude.pitch",
+          "color": "#ffb760",
+          "alias": "姿态 / pitch",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "姿态环 / yaw",
+      "curves": [
+        {
+          "key": "vehicle_attitude_setpoint.yaw",
+          "color": "#28ddc4",
+          "alias": "目标姿态 / yaw",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_attitude.yaw",
+          "color": "#ffb760",
+          "alias": "姿态 / yaw",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

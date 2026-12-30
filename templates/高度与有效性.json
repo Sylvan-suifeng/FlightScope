@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "净空 ↑ / 原始测距 · m",
+      "curves": [
+        {
+          "key": "height_reference_status.agl",
+          "color": "#28ddc4",
+          "alias": "离地净空 ↑",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.raw_distance",
+          "color": "#ffb760",
+          "alias": "原始测距",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "工作、起飞与 Home · NED ↓ m",
+      "curves": [
+        {
+          "key": "height_reference_status.work_rel",
+          "color": "#28ddc4",
+          "alias": "工作点 ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.launch_rel",
+          "color": "#ffb760",
+          "alias": "起飞点 ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.home_rel",
+          "color": "#7baaff",
+          "alias": "Home ↓",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "海拔 ↑ · m",
+      "curves": [
+        {
+          "key": "height_reference_status.amsl",
+          "color": "#28ddc4",
+          "alias": "海拔 ↑",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

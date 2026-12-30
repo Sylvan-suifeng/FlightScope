@@ -1,0 +1,42 @@
+{
+  "plots": [
+    {
+      "title": "负载",
+      "curves": [
+        {
+          "key": "cpuload.load",
+          "color": "#28ddc4",
+          "alias": "cpuload / load",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "cpuload.ram_usage",
+          "color": "#ffb760",
+          "alias": "cpuload / ram_usage",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "电池",
+      "curves": [
+        {
+          "key": "battery_status.voltage_v",
+          "color": "#28ddc4",
+          "alias": "battery_status / voltage_v",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "battery_status.current_a",
+          "color": "#ffb760",
+          "alias": "battery_status / current_a",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

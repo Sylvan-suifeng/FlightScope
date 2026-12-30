@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "速度环 / vx",
+      "curves": [
+        {
+          "key": "vehicle_local_position_setpoint.vx",
+          "color": "#28ddc4",
+          "alias": "位置目标 / vx",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.vx",
+          "color": "#ffb760",
+          "alias": "位置 / vx",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "速度环 / vy",
+      "curves": [
+        {
+          "key": "vehicle_local_position_setpoint.vy",
+          "color": "#28ddc4",
+          "alias": "位置目标 / vy",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.vy",
+          "color": "#ffb760",
+          "alias": "位置 / vy",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "速度环 / vz",
+      "curves": [
+        {
+          "key": "vehicle_local_position_setpoint.vz",
+          "color": "#28ddc4",
+          "alias": "位置目标 / vz",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.vz",
+          "color": "#ffb760",
+          "alias": "位置 / vz",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

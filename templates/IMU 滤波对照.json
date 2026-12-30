@@ -1,0 +1,61 @@
+{
+  "plots": [
+    {
+      "title": "X 轴 · 原始 / 控制反馈",
+      "curves": [
+        {
+          "key": "sensor_gyro.x",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / x",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[0]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[0]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "Y 轴 · 原始 / 控制反馈",
+      "curves": [
+        {
+          "key": "sensor_gyro.y",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / y",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[1]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[1]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "Z 轴 · 原始 / 控制反馈",
+      "curves": [
+        {
+          "key": "sensor_gyro.z",
+          "color": "#28ddc4",
+          "alias": "sensor_gyro / z",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_angular_velocity.xyz[2]",
+          "color": "#ffb760",
+          "alias": "角速度 / xyz[2]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

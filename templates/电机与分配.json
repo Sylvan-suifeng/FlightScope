@@ -1,0 +1,63 @@
+{
+  "plots": [
+    {
+      "title": "电机输出",
+      "curves": [
+        {
+          "key": "actuator_motors.control[0]",
+          "color": "#28ddc4",
+          "alias": "电机 / control[0]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "actuator_motors.control[1]",
+          "color": "#ffb760",
+          "alias": "电机 / control[1]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "actuator_motors.control[2]",
+          "color": "#7baaff",
+          "alias": "电机 / control[2]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "actuator_motors.control[3]",
+          "color": "#ee80b9",
+          "alias": "电机 / control[3]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "力矩指令",
+      "curves": [
+        {
+          "key": "vehicle_torque_setpoint.xyz[0]",
+          "color": "#28ddc4",
+          "alias": "力矩 / xyz[0]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_torque_setpoint.xyz[1]",
+          "color": "#ffb760",
+          "alias": "力矩 / xyz[1]",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_torque_setpoint.xyz[2]",
+          "color": "#7baaff",
+          "alias": "力矩 / xyz[2]",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}
