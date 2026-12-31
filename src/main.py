@@ -57,10 +57,23 @@ def savepath(parent, name, mask):
     return W.QFileDialog.getSaveFileName(parent, "保存", str(RUNTIME / name), mask)[0]
 
 
-class Main(W.QMainWindow):
+from workspace import Workspace
+from data import AGL_TARGET, CONVERSION_INPUT, CONVERSION_MODE, CONVERSION_OP
+
+
+class Main(W.QMainWindow, Workspace):
+    def eventFilter(self, obj, event):
+        return Workspace.eventFilter(self, obj, event)
+
+    def dragEnterEvent(self, event):
+        Workspace.dragEnterEvent(self, event)
+
+    def dropEvent(self, event):
+        Workspace.dropEvent(self, event)
+
     def __init__(self, initial=None):
         super().__init__()
-        self.setWindowTitle("HYSONIX   /   FlightScope   2.0.1")
+        self.setWindowTitle("HYSONIX   /   FlightScope   2.3")
         self.resize(1560, 950)
         self.setMinimumSize(980, 640)
         self.setDockNestingEnabled(True)
@@ -95,13 +108,18 @@ class Main(W.QMainWindow):
             except (KeyError, ValueError):
                 pass
         self.build()
+        self.prepare(RUNTIME)
         self.theme()
         self.use(initial or demo())
         self.tick_time = time.monotonic()
         self.timer = C.QTimer(self)
-        self.timer.setTimerType(C.Qt.PreciseTimer)
-        self.timer.timeout.connect(self.tick)
-        self.timer.start(33)
+        # On Windows high-priority timer messages can starve regular UI
+        # timers while a sequence of plots and the 3D view is repainting.
+        self.timer.setTimerType(C.Qt.CoarseTimer if os.name=="nt" else C.Qt.PreciseTimer)
+        self.last_yield = time.monotonic()
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.render_cycle)
+        self.timer.start(round(1000 / int(self.fps.currentText())))
 
     def dock(self, title, widget, side, ref=None):
         d = W.QDockWidget(title, self)
@@ -111,7 +129,13 @@ class Main(W.QMainWindow):
         self.addDockWidget(side, d)
         if ref:
             self.splitDockWidget(ref, d, C.Qt.Vertical)
-        d.visibilityChanged.connect(self.changed)
+
+        def visibility(shown):
+            d.exposed = shown
+            self.changed()
+            self.subscribe()
+
+        d.visibilityChanged.connect(visibility)
         return d
 
     def changed(self, *_):
@@ -120,6 +144,7 @@ class Main(W.QMainWindow):
     def bar(self, side, items):
         t = W.QToolBar()
         t.setMovable(False)
+        t.setObjectName("bar" + str(len(self.findChildren(W.QToolBar))))
         self.addToolBar(side, t)
         widget = W.QWidget()
         layout = row(*items)
@@ -178,25 +203,6 @@ class Main(W.QMainWindow):
                 btn("三维", self.toggle_flight),
             ],
         )
-        self.diag_page = None
-        self.addToolBarBreak(C.Qt.TopToolBarArea)
-        self.readouts = [W.QLabel("—") for _ in range(4)]
-        self.diagbar = self.bar(
-            C.Qt.TopToolBarArea,
-            [
-                self.readouts[0],
-                None,
-                self.readouts[1],
-                None,
-                self.readouts[2],
-                None,
-                self.readouts[3],
-            ],
-        )
-        self.diagbar.hide()
-        menu = self.menuBar().addMenu("高度与板外")
-        for name in diagnostics.PAGES:
-            menu.addAction(name, lambda checked=False, n=name: self.apply_template(n))
         self.playBtn = btn("暂停", self.play)
         self.playBtn.setObjectName("primary")
         self.clock = W.QLabel()
@@ -204,20 +210,23 @@ class Main(W.QMainWindow):
         self.slider = W.QSlider(C.Qt.Horizontal)
         self.slider.setRange(0, 100000)
         self.slider.sliderPressed.connect(lambda: self.set_play(False))
-        self.slider.sliderMoved.connect(lambda v: self.seek(self.s.end * v / 100000))
+        self.slider.actionTriggered.connect(self.slider_action)
+        self.slider.sliderMoved.connect(
+            lambda v: self.seek(
+                self.start_time() + (self.s.end - self.start_time()) * v / 100000
+            )
+        )
         self.speed = combo(["0.1", "0.25", "0.5", "1", "2", "5", "10"], 3)
         self.span = combo(["1", "2", "5", "10", "30", "60", "120", "300"], 3)
         self.span.setEditable(True)
         self.span.setMaximumWidth(74)
         self.span.currentTextChanged.connect(self.changed)
         self.fps = combo(["15", "30", "60"], 1)
-        self.fps.currentTextChanged.connect(
-            lambda v: self.timer.setInterval(round(1000 / int(v)))
-        )
+        self.fps.currentTextChanged.connect(lambda v: self.fps_change(int(v)))
         self.markers = combo(["事件标记"])
         self.markers.setMaximumWidth(130)
         self.markers.activated.connect(
-            lambda i: self.seek(self.marks[i - 1][0]) if i else None
+            lambda i: self.jump_event(self.marks[i - 1][0]) if i else None
         )
         self.bar(
             C.Qt.BottomToolBarArea,
@@ -234,12 +243,16 @@ class Main(W.QMainWindow):
                 "s",
                 self.fps,
                 "FPS",
-                btn("＋标记", self.mark),
+                btn("返回实时", self.resume),
+                btn("＋事件", self.mark),
+                btn("状态", self.toggle_status),
                 self.markers,
             ],
         )
         self.status = W.QLabel()
         self.status.setObjectName("hint")
+        self.status.setMinimumWidth(30)
+        self.status.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Preferred)
         self.statusBar().addPermanentWidget(self.status, 1)
         self.alert = W.QLabel()
         self.alert.setStyleSheet("color:#e9a23b")
@@ -262,6 +275,8 @@ class Main(W.QMainWindow):
         self.hz.setValue(100)
         self.hz.setSuffix(" Hz")
         self.tree = W.QTreeWidget()
+        self.tree.setSelectionMode(W.QAbstractItemView.ExtendedSelection)
+        self.tree.setDragEnabled(True)
         self.tree.setHeaderLabels(["变量 / 实例", "数值", "实测 Hz"])
         self.tree.setUniformRowHeights(True)
         self.tree.setIndentation(13)
@@ -271,7 +286,7 @@ class Main(W.QMainWindow):
         self.tree.setColumnWidth(2, 65)
         self.tree.setHorizontalScrollMode(W.QAbstractItemView.ScrollPerPixel)
         self.tree.itemChanged.connect(
-            lambda it, col: self.checked() if col == 0 else None
+            lambda it, col: self.checked(it) if col == 0 else None
         )
         self.tree.itemDoubleClicked.connect(self.one_rate)
         self.tree.setContextMenuPolicy(C.Qt.CustomContextMenu)
@@ -304,7 +319,7 @@ class Main(W.QMainWindow):
         self.fftDock.hide()
         self.flightDock.visibilityChanged.connect(self.subscribe)
         for d in (self.treeDock, self.flightDock, self.fftDock):
-            self.viewmenu.addAction(d.toggleViewAction())
+            self.tools.addAction(d.toggleViewAction())
         for menu, actions in [
             (
                 self.filemenu,
@@ -317,7 +332,7 @@ class Main(W.QMainWindow):
                 ],
             ),
             (
-                self.viewmenu,
+                self.tools,
                 [
                     ("切换深色与浅色", self.switch),
                     ("缓存时长", self.cache_set),
@@ -359,7 +374,7 @@ class Main(W.QMainWindow):
         W.QMessageBox.information(
             self,
             "FlightScope · 快捷操作",
-            "选择数据源 → 勾选变量 → ＋ 图表，或在已有图表点 ＋。\n双击字段设置实时观测频率，右键收藏。模板会替换当前图表。\n拖动标题栏排列窗口，双击标题栏浮动。滚轮缩放，左键平移，双击曲线跳转时刻。\n“双标”开启两根测量线，“跟随”恢复时间同步。分析菜单可指定精确时间范围。\n频谱使用勾选的前 8 项，时频和瀑布使用第一项。采样上限取决于原始数据。\n三维左键旋转，右键平移，滚轮缩放。模型电机动画仅示意指令。\n实时暂停仅暂停显示。录制仍继续，缓存过期的样本无法回看。\n连接设置可以选择本机网卡、TCP + UDP 或纯 TCP。板端需启动 flight_scope。\n工作点和起飞点相对 Z 向下为正。图表设置可选“高度 ↑”反转显示。",
+            "点选图表 → 左侧勾选或拖入变量。单击锁定读数，Esc 解除。\n双击字段设置实时观测频率，右键收藏。模板会替换当前图表。\n拖动标题栏排列窗口，双击标题栏浮动。左键拖动游标，中键平移或双击复位。Ctrl / Shift + 滚轮分别缩放 X / Y。\n点击图例显隐，双击独显，右键编辑。A/B 选区可统计、导出。勾选同步联动时间轴。分析菜单可指定精确时间范围。\n频谱使用勾选的前 8 项，时频和瀑布使用第一项。采样上限取决于原始数据。\n三维左键旋转，右键平移，滚轮缩放。模型电机动画仅示意指令。\n实时暂停仅暂停显示。录制仍继续，缓存过期的样本无法回看。\n连接设置可以选择本机网卡、TCP + UDP 或纯 TCP。板端需启动 flight_scope。\n工作点和起飞点相对 Z 向下为正。图表设置可选“高度 ↑”反转显示。",
         )
 
     def theme(self):
@@ -436,31 +451,55 @@ class Main(W.QMainWindow):
 
     def select(self, keys):
         self.tree.blockSignals(True)
-        for k, it in self.nodes.items():
-            it.setCheckState(0, C.Qt.Checked if k in keys else C.Qt.Unchecked)
+        keys = dict.fromkeys(k for k in keys if k in self.nodes)
+        for k in self.picks.keys() | keys.keys():
+            if k in self.nodes:
+                self.nodes[k].setCheckState(
+                    0, C.Qt.Checked if k in keys else C.Qt.Unchecked
+                )
+        self.picks = keys
         self.tree.blockSignals(False)
-        self.checked()
-        self.filter()
+        self.checked(preserve=True)
 
     def selected(self):
-        return [k for k, it in self.nodes.items() if it.checkState(0) == C.Qt.Checked]
+        return list(self.picks)
 
-    def checked(self, *args):
+    def checked(self, it=None, preserve=False):
+        if it and it.parent():
+            key = it.data(0, 256)
+            if it.checkState(0) == C.Qt.Checked:
+                self.picks[key] = None
+            else:
+                self.picks.pop(key, None)
+        elif not preserve:
+            self.picks = dict.fromkeys(
+                k for k, it in self.nodes.items() if it.checkState(0) == C.Qt.Checked
+            )
+        if self.focus_plot and not self.syncing:
+            g = self.focus_plot
+            g.spec["curves"] = [c for c in g.spec["curves"] if c["key"] in self.picks]
+            g.add()
         if self.only.isChecked():
             self.filter()
         self.count.setText(
-            f"{len(self.selected())} 已勾选   /   {len(self.nodes)} 字段    ·   双击设频率"
+            f"{len(self.picks)} 已勾选 / {len(self.nodes)} 字段   ·   双击设频率"
         )
+        self.fft.reset_probe()
         self.subscribe()
         self.changed()
 
     def context(self, pos):
         it = self.tree.itemAt(pos)
+        if it and not it.parent():
+            self.rate_prompt(
+                [it.child(i).data(0, 256) for i in range(it.childCount())], "整话题频率"
+            )
         if it and it.parent():
             self.tree.setCurrentItem(it)
             menu = W.QMenu(self)
             menu.addAction("设置频率", lambda: self.one_rate(it))
             menu.addAction("收藏 / 取消", self.favorite)
+            menu.addAction("越界报警", lambda: self.alarm(it.data(0, 256)))
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def favorite(self):
@@ -548,7 +587,15 @@ class Main(W.QMainWindow):
         self.tree.setUpdatesEnabled(True)
 
     def use(self, s):
+        self.release()
+        if all(
+            k in s.catalog for k in (CONVERSION_INPUT, CONVERSION_MODE, CONVERSION_OP)
+        ):
+            s.catalog[AGL_TARGET] = "derived"
+        self.overlay_source = None
+        self.fft.last_frame = None
         self.s = s
+        self.lastslow = 0.
         self.online = s.live
         self.region_value = None
         self.arrival = time.monotonic()
@@ -560,14 +607,21 @@ class Main(W.QMainWindow):
         )
         self.source.setToolTip(s.label)
         self.recordBtn.setEnabled(s.live)
+        self.reset_events()
         self.marks = []
         self.markers.clear()
         self.markers.addItem("事件标记")
+        self.attach_review()
         self.now = 0 if s.live else min(10, s.end)
         self.speed.setEnabled(not s.live)
         self.set_play(s.live or s.label.startswith("模拟飞行"))
         self.tree_build()
-        self.apply_template(self.templates.currentText())
+        if self.pending_layout:
+            obj = self.pending_layout
+            self.pending_layout = None
+            self.restore(obj)
+        else:
+            self.apply_template(self.templates.currentText())
         for t in [RATE, SP]:
             it = self.nodes.get(t + (".roll" if t == SP else ".xyz[0]"))
             if it:
@@ -577,7 +631,6 @@ class Main(W.QMainWindow):
         )
         if first:
             self.tree.scrollToItem(first, W.QAbstractItemView.PositionAtCenter)
-        self.layout_reset()
         self.changed()
 
     def layout_reset(self):
@@ -604,100 +657,34 @@ class Main(W.QMainWindow):
             self.splitDockWidget(d, self.flightDock, C.Qt.Horizontal)
         self.charts.append(d)
         d.visibilityChanged.connect(self.subscribe)
-        self.viewmenu.addAction(d.toggleViewAction())
+        d.installEventFilter(self)
         self.changed()
         return d
 
     def remove_chart(self, d):
+        if d not in self.charts:
+            return
         self.charts.remove(d)
-        self.viewmenu.removeAction(d.toggleViewAction())
+        if self.focus_plot is d.widget():
+            self.activate(self.charts[0].widget() if self.charts else None, True)
+        self.release()
         self.removeDockWidget(d)
         d.deleteLater()
         self.subscribe()
         self.changed()
 
     def new_chart(self):
-        if not self.selected():
-            self.note("请先勾选至少一个变量")
-            return
-        self.chart(specs(self.selected(), "自定义图表 " + str(len(self.charts) + 1)))
+        self.release()
+        leader = next((item.widget() for item in self.charts if item.widget().linked),None)
+        d = self.chart(specs([], "自定义图表 " + str(len(self.charts) + 1)))
+        if leader:
+            if not leader.follow:
+                d.widget().set_window(*leader.vb.viewRange()[0])
+            d.widget().show_range(leader.measure())
+        d.show()
+        self.activate(d.widget())
         self.theme()
         self.subscribe()
-
-    def apply_template(self, name):
-        self.templates.setCurrentText(name)
-        self.diag_page = name if name in diagnostics.PAGES else None
-        self.diagbar.setVisible(bool(self.diag_page))
-        missing = []
-        valid = []
-        for d in self.charts:
-            self.viewmenu.removeAction(d.toggleViewAction())
-            self.removeDockWidget(d)
-            d.deleteLater()
-        self.charts = []
-        for spec in copy.deepcopy(self.forms[name]):
-            for c in spec["curves"]:
-                k = c["key"]
-                if k in self.nodes:
-                    valid.append(k)
-                else:
-                    missing.append(k)
-            spec["curves"] = [c for c in spec["curves"] if c["key"] in self.nodes]
-            if spec["curves"]:
-                self.chart(spec)
-        if not self.charts:
-            self.chart(specs([], "暂无匹配数据 · 勾选变量后点 ＋"))
-        self.select(valid)
-        if self.diag_page and valid:
-            self.tree.collapseAll()
-            self.nodes[valid[0]].parent().setExpanded(True)
-            self.tree.scrollToItem(
-                self.nodes[valid[0]], W.QAbstractItemView.PositionAtCenter
-            )
-        if missing:
-            self.note("缺失字段  " + "、".join(missing))
-        self.theme()
-        self.layout_reset()
-        self.changed()
-        if name == "机械振动":
-            self.fftDock.show()
-
-    def save_template(self):
-        path = savepath(self, "自定义模板.json", "JSON (*.json)")
-        if path:
-            obj = dict(
-                plots=[d.widget().spec for d in self.charts if not d.isHidden()],
-                rates=self.rates,
-                math=self.s.formulas,
-            )
-            Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=2), "utf8")
-            name = Path(path).stem
-            self.forms[name] = obj["plots"]
-            if self.templates.findText(name) < 0:
-                self.templates.addItem(name)
-
-    def import_template(self):
-        path, _ = W.QFileDialog.getOpenFileName(
-            self, "导入模板", str(DEFAULTS), "JSON (*.json)"
-        )
-        if not path:
-            return
-        try:
-            obj = json.loads(Path(path).read_text("utf8"))
-            name = Path(path).stem
-            for k, v in obj.get("rates", {}).items():
-                self.rates[k] = min(1000, max(1, int(v)))
-            for k, (e, ks) in obj.get("math", {}).items():
-                if k.startswith("math."):
-                    self.s.compute(k, e, ks)
-            self.tree_build()
-            self.forms[name] = obj["plots"]
-            if self.templates.findText(name) < 0:
-                self.templates.addItem(name)
-            self.templates.setCurrentText(name)
-            self.apply_template(name)
-        except Exception as e:
-            self.note(str(e))
 
     def toggle_fft(self):
         self.fftDock.setVisible(not self.fftDock.isVisible())
@@ -706,54 +693,6 @@ class Main(W.QMainWindow):
     def toggle_flight(self):
         self.flightDock.setVisible(not self.flightDock.isVisible())
         self.subscribe()
-
-    def subscribe(self, *_):
-        if self.link is None or not self.s.live:
-            return
-        names = set(self.selected())
-        for d in self.charts:
-            if not d.isHidden():
-                names.update(d.widget().keys())
-        for k, (e, ks) in self.s.formulas.items():
-            if k in names:
-                names.update(ks)
-        want = {k: self.rates.get(k, 100) for k in names}
-        for t, f in [(ATT, "q"), (ATT + "_setpoint", "q_d")]:
-            hz = max(
-                [want.get(t + "." + coord, 0) for coord in ["roll", "pitch", "yaw"]]
-            )
-            if hz or not self.flightDock.isHidden():
-                for i in range(4):
-                    k = f"{t}.{f}[{i}]"
-                    want[k] = max(
-                        want.get(k, 0), hz, 30 if not self.flightDock.isHidden() else 0
-                    )
-        if not self.flightDock.isHidden():
-            for t, fields in [
-                (
-                    POS,
-                    "x y z vx vy vz ax ay az xy_valid z_valid xy_reset_counter z_reset_counter",
-                ),
-                (POS + "_setpoint", "x y z"),
-                ("battery_status", "remaining"),
-                (MOT, "control[0] control[1] control[2] control[3]"),
-                ("vehicle_thrust_setpoint", "xyz[0] xyz[1] xyz[2]"),
-            ]:
-                for f in fields.split():
-                    k = t + "." + f
-                    want[k] = max(want.get(k, 0), 2 if f == "remaining" else 25)
-        for k in diagnostics.keys(self.diag_page):
-            if k in self.nodes:
-                want[k] = max(want.get(k, 0), 10)
-        for key in list(want):
-            flag = validity(key)
-            if flag:
-                related = [k for k in want if validity(k) and validity(k)[0] == flag[0]]
-                hz = max(want[k] for k in related)
-                want[flag[0]] = max(hz, want.get(flag[0], 0))
-                for k in related:
-                    want[k] = want[flag[0]]
-        self.link.want = want
 
     def options(self):
         if self.link:
@@ -783,12 +722,15 @@ class Main(W.QMainWindow):
             local=p["local"],
             reconnect=p["retry"],
         )
+        self.reconnecting = False
         self.link.start()
         self.connectBtn.setText("断开")
         for w in (self.ip, self.port, self.network):
             w.setEnabled(False)
 
     def disconnect(self):
+        if self.recording:
+            self.finish_task()
         if self.link:
             self.link.close()
             self.link = None
@@ -854,19 +796,29 @@ class Main(W.QMainWindow):
         self.changed()
 
     def play(self):
+        self.release()
         if self.now >= self.s.end and not self.s.live:
             self.now = 0
         self.set_play(not self.running)
         if self.running:
             for d in self.charts:
-                d.widget().follow = True
+                if d.widget().linked:
+                    d.widget().follow = True
+                    d.widget().show_range(None)
+            self.region_value = None
 
     def seek(self, x):
+        self.release()
         self.set_play(False)
-        self.now = float(np.clip(x, 0, self.s.end))
+        self.now = float(np.clip(x, self.start_time(), self.s.end))
         self.changed()
         for d in self.charts:
-            d.widget().follow = True
+            if d.widget().linked:
+                d.widget().follow = True
+
+    def slider_action(self,action):
+        if not self.slider.isSliderDown() and self.s.end>self.start_time():
+            self.seek(self.start_time()+(self.s.end-self.start_time())*self.slider.sliderPosition()/100000)
 
     def step(self, n):
         k = next(iter(self.selected()), "")
@@ -877,13 +829,6 @@ class Main(W.QMainWindow):
             else t.searchsorted(self.now, "left") - 1
         )
         self.seek(t[j] if 0 <= j < len(t) else self.now + n * 0.01)
-
-    def mark(self):
-        when = self.now
-        name, ok = W.QInputDialog.getText(self, "事件标记", f"{when:.4f} s")
-        if ok:
-            self.marks.append((when, name))
-            self.markers.addItem(f"{when:.2f} · {name}")
 
     def span_value(self):
         try:
@@ -897,9 +842,15 @@ class Main(W.QMainWindow):
         return end - width, end
 
     def interval(self):
+        if self.focus_plot and self.focus_plot.measure():
+            return self.focus_plot.measure()
         if self.region_value:
             return self.region_value
-        return max(0, self.now - self.span_value()), self.now
+        if self.focus_plot and not self.focus_plot.follow:
+            a,b = self.focus_plot.vb.viewRange()[0]
+            if b>self.start_time() and a<self.s.end:
+                return max(self.start_time(),a),min(b,self.s.end)
+        return max(self.start_time(),self.now-self.span_value()),self.now
 
     def region(self):
         s, ok = W.QInputDialog.getText(
@@ -913,12 +864,21 @@ class Main(W.QMainWindow):
                 a, b = map(float, s.split(","))
                 if not 0 <= a < b <= self.s.end + 0.001:
                     raise ValueError()
+                self.unregion()
                 self.region_value = (a, b)
+                if self.focus_plot:
+                    for g in self.focus_plot.peers():
+                        g.show_range((a,b))
+                        g.set_window(a,b)
+                    self.set_play(False)
                 self.changed()
             except ValueError:
                 self.note("时间范围无效")
 
     def unregion(self):
+        if self.focus_plot:
+            for g in self.focus_plot.peers():
+                g.show_range(None)
         self.region_value = None
         self.changed()
 
@@ -948,8 +908,8 @@ class Main(W.QMainWindow):
                 k = "math." + name.text().strip()
                 self.s.compute(k, exp.text(), keys)
                 self.tree_build()
-                self.select([k])
                 self.new_chart()
+                self.select([k])
                 self.nodes[k].parent().setExpanded(True)
                 self.tree.scrollToItem(self.nodes[k])
             except Exception as ex:
@@ -984,7 +944,7 @@ class Main(W.QMainWindow):
         ]:
             for f in fields.split():
                 k = t + "." + f
-                v = self.s.value(k, self.now)
+                v = self.s.value(k, self.cursor_x if self.locked else self.now)
                 a = describe(k)
                 rows.append(
                     [k, a[0], f"{v:.5g}" if np.isfinite(v) else "未订阅或无数据", a[1]]
@@ -994,44 +954,26 @@ class Main(W.QMainWindow):
         )
 
     def params(self):
-        self.table("日志初始参数", ["参数", "数值"], list(self.s.params.items()))
+        self.table("最近一次参数快照", ["参数", "数值"], list(self.s.params.items()))
+
+    def measurement_rows(self):
+        from panels import factor_for
+        a,b = self.interval()
+        specs = {c["key"]:c for c in self.focus_plot.spec["curves"]} if self.focus_plot else {}
+        for k in self.selected():
+            spec = specs.get(k,{})
+            scale = factor_for(spec.get("unit","原值"))
+            t,y = self.s.observed(k,a,b)
+            y = y[np.isfinite(y)].astype(float)*scale
+            first,last = [self.s.value(k,x)*scale for x in (a,b)]
+            stats = [y.min(),y.max(),y.mean(),y.std(),np.sqrt(np.mean(y*y)),np.ptp(y)] if len(y) else [np.nan]*6
+            values = [a,b,b-a,first,last,last-first,rate(t),*stats]
+            yield [k,spec.get("unit","原值"),len(y),*[f"{x:.8g}" if np.isfinite(x) else "—" for x in values]]
 
     def statistics(self):
-        rows = []
-        for k in self.selected():
-            t, y = self.s.observed(k, *self.interval())
-            y = y[np.isfinite(y)].astype(float)
-            if len(y):
-                rows.append(
-                    [k, len(y)]
-                    + [
-                        f"{x:.6g}"
-                        for x in [
-                            rate(t),
-                            y.min(),
-                            y.max(),
-                            y.mean(),
-                            y.std(),
-                            np.sqrt(np.mean(y * y)),
-                            np.ptp(y),
-                        ]
-                    ]
-                )
-        self.table(
-            "选区统计   %.3f – %.3f s" % self.interval(),
-            [
-                "变量",
-                "有效样本",
-                "Hz",
-                "最小",
-                "最大",
-                "均值",
-                "标准差",
-                "RMS",
-                "峰峰值",
-            ],
-            rows,
-        )
+        self.table("区间统计   %.4f – %.4f s" % self.interval(),
+                   ["变量","单位","样本","A / s","B / s","Δt / s","Y₁","Y₂","ΔY","Hz",
+                    "最小","最大","均值","标准差","RMS","峰峰值"],list(self.measurement_rows()))
 
     def csv(self, head, rows):
         f = savepath(self, "export.csv", "CSV (*.csv)")
@@ -1046,10 +988,26 @@ class Main(W.QMainWindow):
                 self.note(str(ex))
 
     def save_marks(self):
-        self.csv(["time_s", "event"], self.marks)
+        scope,ok = W.QInputDialog.getItem(self,"导出事件","范围",["全部事件","当前选区"],0,False)
+        if not ok:
+            return
+        a,b = self.interval()
+        def safe_text(text):
+            return "'"+text if text.lstrip().startswith(("=","+","-","@")) else text
+        rows = [[e["t"],e["kind"],safe_text(e["name"]),*e["state"]] for e in sorted(self.events,key=lambda x:x["t"])
+                if scope=="全部事件" or a-1e-7<=e["t"]<=b+1e-7]
+        self.csv(["time_s","类型","事件","模式","解锁状态","着陆","Z / m","电压 / V"],rows)
 
     def export(self):
-        data = [(k, *self.s.pair(k, *self.interval())) for k in self.selected()]
+        keys = list(self.selected())
+        if AGL_TARGET in keys:
+            keys.remove(AGL_TARGET)
+            keys.extend([CONVERSION_INPUT, CONVERSION_MODE])
+        for k in list(keys):
+            flag = validity(k)
+            if flag:
+                keys.append(flag[0])
+        data = [(k, *self.s.pair(k, *self.interval())) for k in dict.fromkeys(keys)]
         if not data:
             self.note("请先勾选导出字段")
             return
@@ -1066,6 +1024,41 @@ class Main(W.QMainWindow):
         f = savepath(self, "FlightScope.png", "PNG (*.png)")
         if f:
             self.grab().save(f)
+
+    def render_cycle(self):
+        # Let window messages, paints and input run before scheduling another update.
+        start = time.monotonic()
+        try:
+            self.tick()
+        finally:
+            delay = (
+                1000 / int(self.fps.currentText()) - (time.monotonic() - start) * 1000
+            )
+            if self.isVisible():
+                # Back off when painting takes longer than the requested period.
+                actual = (start - getattr(self, "previous_render", start)) * 1000
+                self.previous_render = start
+                # If the last paint overran its own scheduled delay, reserve a little
+                # idle time. Reduce it again when the event loop catches up.
+                behind = (
+                    actual
+                    - getattr(self, "scheduled", actual)
+                    - getattr(self, "work_ms", 0)
+                )
+                self.work_ms = (time.monotonic() - start) * 1000
+                if self.running and behind > 4:
+                    self.spare = min(45, getattr(self, "spare", 10) + 4)
+                else:
+                    self.spare = max(12, getattr(self, "spare", 10) - 1)
+                self.scheduled = max(self.spare, round(delay))
+                if os.name == "nt":
+                    # Short Qt timers can still select the multimedia backend.
+                    # Leave a regular Windows timer turn at least every 90 ms.
+                    if start-self.last_yield >= .09:
+                        self.scheduled = max(28,self.scheduled)
+                    if self.scheduled >= 24:
+                        self.last_yield = start
+                self.timer.start(self.scheduled)
 
     def tick(self):
         wall = time.monotonic()
@@ -1087,12 +1080,9 @@ class Main(W.QMainWindow):
                 except queue.Empty:
                     break
                 if kind == "new":
-                    if self.s.live and self.s.wire == v.wire:
-                        v.formulas = self.s.formulas
-                        v.catalog.update(self.s.catalog)
-                        self.s = v
+                    if self.reconnecting and self.s.live and self.s.wire == v.wire:
+                        self.link_event("链路恢复")
                         self.online = True
-                        self.now = 0
                         self.set_play(True)
                         self.source.setText("● 在线  ·  已重连")
                         self.subscribe()
@@ -1101,11 +1091,33 @@ class Main(W.QMainWindow):
                             if f"{topic}.{q}[0]" in v.catalog:
                                 for angle in ["roll", "pitch", "yaw"]:
                                     v.catalog[topic + "." + angle] = "derived"
+                        if self.recording:
+                            self.finish_task()
+                        if self.s.catalog:
+                            self.pending_layout = self.snapshot()
                         self.use(v)
+                    self.reconnecting = True
                 elif kind == "data":
+                    if (
+                        self.s.origin
+                        and max(r[0] for r in v)
+                        < self.s.origin + (self.s.end - 5) * 1e6
+                    ):
+                        self.link_event("时间戳回退，分段记录")
+                        if self.recording:
+                            self.finish_task()
+                        self.s.series.clear()
+                        self.s.buffers = {}
+                        self.s.end = self.s.origin = 0
+                        self.previous.clear()
                     append(self.s, v, self.cache)
+                    self.consume(v)
                     self.arrival = wall
+                elif kind == "params":
+                    self.receive_params(*v)
                 elif kind == "down":
+                    if self.online:
+                        self.link_event("链路中断")
                     self.source.setText(
                         "○ 重连中" if self.profile["retry"] else "○ 已断开"
                     )
@@ -1131,17 +1143,24 @@ class Main(W.QMainWindow):
                 )
                 if self.now >= self.s.end:
                     self.set_play(False)
-        slow = wall - self.lastslow > 0.27 or self.dirty
+        self.service(wall)
+        # Keep the time cursor responsive without rebuilding the variable tree,
+        # FFT and flight trails at raw mouse-event frequency.
+        slow = wall - self.lastslow > (0.07 if self.dirty else 0.27) or not self.lastslow
         if slow:
-            if self.s.live:
+            if self.s.live and wall-getattr(self,"computed_at",0)>.15:
+                self.computed_at = wall
                 self.s.derive()
                 for k, (e, keys) in list(self.s.formulas.items()):
                     try:
                         self.s.compute(k, e, keys)
                     except Exception:
                         continue
+            self.refresh_status()
             self.live_values()
-            self.fft.refresh()
+            if wall-getattr(self,"fft_updated",0)>.18:
+                self.fft.refresh()
+                self.fft_updated = wall
             self.lastslow = wall
         if self.dirty or self.running or slow:
             for d in self.charts:
@@ -1149,29 +1168,16 @@ class Main(W.QMainWindow):
             self.flight.refresh(slow)
             self.clock.setText(f"{self.now:8.3f} / {self.s.end:.2f} s")
             if not self.slider.isSliderDown():
-                self.slider.setValue(round(100000 * self.now / max(0.001, self.s.end)))
+                self.slider.setValue(
+                    round(
+                        100000
+                        * (self.now - self.start_time())
+                        / max(0.001, self.s.end - self.start_time())
+                    )
+                )
             self.dirty = False
 
     def live_values(self):
-        if self.diag_page:
-            texts = diagnostics.render(self.s, self.now, self.diag_page)
-            if self.s.live and (
-                not self.online or time.monotonic() - self.arrival > 2.5
-            ):
-                texts = ["数据已冻结", "—", "—", "—"]
-            for i, (box, text) in enumerate(zip(self.readouts, texts)):
-                box.setText(text)
-                color = (
-                    ("#43d6c0" if self.dark else "#087d72")
-                    if i == 0
-                    else ("#e0ecf7" if self.dark else "#16304b")
-                )
-                if any(
-                    x in text for x in ("缺测", "干预", "冻结", "告警", "超时", "冲突")
-                ):
-                    color = "#d98c2d"
-                box.setStyleSheet(f"font-weight:600;color:{color};padding:3px 7px")
-
         self.tree.blockSignals(True)
         for i in range(self.tree.topLevelItemCount()):
             p = self.tree.topLevelItem(i)
@@ -1179,10 +1185,12 @@ class Main(W.QMainWindow):
                 continue
             for j in range(p.childCount()):
                 it = p.child(j)
-                if it.isHidden():
+                if it.isHidden() or not self.tree.visualItemRect(it).intersects(
+                    self.tree.viewport().rect()
+                ):
                     continue
                 k = it.data(0, 256)
-                v = self.s.value(k, self.now)
+                v = self.s.value(k, self.cursor_x if self.locked else self.now)
                 hz = rate(self.s.pair(k)[0])
                 it.setText(1, f"{v:.5g}" if np.isfinite(v) else "—")
                 it.setText(2, f"{hz:.1f}" if hz else "—")
@@ -1199,13 +1207,21 @@ class Main(W.QMainWindow):
             and time.monotonic() - self.arrival > 2.5
         ):
             msg = "⚠ 超过 2.5 秒无新数据，当前值已冻结   " + msg
-        if self.region_value:
-            msg += "   ·   固定选区 %.2f – %.2f s" % self.region_value
-        self.status.setText("  " + msg)
+        if self.region_value or (self.focus_plot and self.focus_plot.measure()):
+            msg += "   ·   固定选区 %.3f – %.3f s" % self.interval()
+        if self.link and self.link.caps:
+            c = self.link.caps
+            msg = (
+                f"{c['clients']} 台  分配 {c['scale'] / 10:g}%  观测 {c['cpu']}%  "
+                + msg
+            )
+        self.status.setToolTip(msg)
+        self.status.setText(self.perf + "   " + msg)
 
     def closeEvent(self, e):
-        self.disconnect()
         self.timer.stop()
+        self.shutdown()
+        self.disconnect()
         RUNTIME.mkdir(exist_ok=True)
         self.config.write_text(
             json.dumps(
@@ -1223,11 +1239,26 @@ def start():
     if "--self-test" in sys.argv:
         main = Main()
         main.flight.scene.model(str(ROOT / "assets" / "HYSONIX_X.glb"))
-        main.apply_template("高度目标与保护")
-        assert len(main.forms) >= 18 and len(main.charts) == 3
+        main.apply_template("角速度环")
+        assert len(main.forms) >= 19 and len(main.charts) == 3
         dlg = Connections(main, RUNTIME)
+        from report import workbook
+
+        main.start_task()
+        main.mark()
+        main.finish_task()
+        main.writer.shutdown(wait=True)
+        workbook(main.doc, main.task_path, main.task_path / "smoke.xlsx")
+        samples = RUNTIME/"offline.csv"
+        samples.write_text("timestamp_us,key,value\n1000000,vehicle_status.arming_state,1\n2000000,vehicle_status.arming_state,2\n","utf8")
+        main.use(load(samples))
+        assert main.events[-1]["name"]=="解锁" and (ROOT/"assets/event_titles.json").exists()
+        workbook(main.review_document(),None,RUNTIME/"offline.xlsx",source=main.s)
+        g=main.focus_plot
+        g.toggle_curve(0)
+        assert not g.series[0][1].isVisible()
         Path(sys.argv[-1]).write_text(
-            "PASS 18 templates / GLB / connections / demo", "utf8"
+            "PASS 19 templates / GLB / connections / demo / XLSX / offline report / legend", "utf8"
         )
         return
     if "--view-test" in sys.argv:

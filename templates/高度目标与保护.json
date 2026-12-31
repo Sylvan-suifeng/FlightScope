@@ -27,12 +27,12 @@
       ]
     },
     {
-      "title": "参考输入 / 离地净空 ↑ · m",
+      "title": "离地目标（掩码 32）/ 净空 ↑ · m",
       "curves": [
         {
-          "key": "height_conversion.input_z",
+          "key": "height_conversion.agl_target_up",
           "color": "#28ddc4",
-          "alias": "输入 Z",
+          "alias": "离地目标 ↑",
           "unit": "原值",
           "show": true
         },

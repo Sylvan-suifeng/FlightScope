@@ -33,7 +33,7 @@ def watch_ui(folder, app, timeout=8):
     with log:
         print(
             time.strftime("%Y-%m-%d %H:%M:%S"),
-            "FlightScope 2.0.1",
+            "FlightScope 2.3",
             app.platformName(),
             "pid",
             os.getpid(),

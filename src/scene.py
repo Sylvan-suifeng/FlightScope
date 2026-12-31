@@ -159,7 +159,7 @@ class Scene(QOpenGLWidget if GL else W.QWidget):
         if not force:
             if snapshot == self._last_snapshot:
                 return
-            if stamp - self._last_frame < max(0.030, min(0.15, 1.8 * self._frame_cost)):
+            if stamp - self._last_frame < max(0.040, min(0.15, 2.2 * self._frame_cost)):
                 return
         self.update()
 
@@ -256,10 +256,19 @@ class Scene(QOpenGLWidget if GL else W.QWidget):
 
         step = max(1, 10 ** np.floor(np.log10(extent / 3)))
         u, v = np.floor(center[:2] / step) * step
-        for i in range(-15, 16):
-            c = "#31465e" if i % 5 == 0 else "#203750"
-            line([u + i * step, v - 15 * step, 0], [u + i * step, v + 15 * step, 0], c)
-            line([u - 15 * step, v + i * step, 0], [u + 15 * step, v + i * step, 0], c)
+        # Batch projection and draw calls instead of crossing the Python/Qt
+        # boundary for every endpoint on every frame.
+        span = np.arange(-15,16) * step
+        grid = np.zeros((2,31,2,3))
+        grid[0,:,:,0] = u + span[:,None]
+        grid[0,:,:,1] = v + span[[0,-1]]
+        grid[1,:,:,0] = u + span[[0,-1]]
+        grid[1,:,:,1] = v + span[:,None]
+        xy = screen(grid)
+        major = np.arange(-15,16) % 5 == 0
+        for selected, color in ((~major,"#203750"),(major,"#31465e")):
+            p.setPen(G.QPen(G.QColor(color),1))
+            p.drawLines([C.QLineF(*points) for points in xy[:,selected].reshape(-1,4).tolist()])
         for arr, c in zip(self.trails, ["#36d4b4", "#649fff"]):
             if len(arr) < 2:
                 continue

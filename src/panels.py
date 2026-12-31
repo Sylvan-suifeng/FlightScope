@@ -1,4 +1,6 @@
 import numpy as np
+from interaction import Gestures, Timeline
+from html import escape
 from PySide6 import QtWidgets as W, QtCore as C, QtGui as G
 import pyqtgraph as pg
 from scipy.signal import find_peaks
@@ -94,6 +96,19 @@ def short(k):
         + " / "
         + f
     )
+
+
+def factor_for(unit):
+    return {
+        "°": 180 / np.pi,
+        "°/s": 180 / np.pi,
+        "g": 1 / 9.80665,
+        "cm": 100,
+        "mm": 1000,
+        "ms": 0.001,
+        "s": 1e-6,
+        "高度 ↑": -1,
+    }.get(unit, 1)
 
 
 def specs(keys, name):
@@ -197,7 +212,7 @@ def builtin():
     add(
         "高度目标与保护",
         ("本地 Z · NED ↓ m", keys(a, "converted_z applied_z") + [POS + ".z"]),
-        ("参考输入 / 离地净空 ↑ · m", [a + ".input_z", h + ".agl"]),
+        ("离地目标（掩码 32）/ 净空 ↑ · m", [a + ".agl_target_up", h + ".agl"]),
         ("失效与保护", keys(a, "fault protection")),
     )
     add(
@@ -211,6 +226,16 @@ def builtin():
             ["trajectory_setpoint.position[2]", POS + "_setpoint.z", POS + ".z"],
         ),
         ("航向角速度 · rad/s", ["trajectory_setpoint.yawspeed", RATE + ".xyz[2]"]),
+    )
+    add(
+        "高度重置核验",
+        ("原点与反馈 · 本地 Z ↓ m", keys(h, "local_z home_z takeoff_z work_z")),
+        ("重置前后相对 Z ↓ m", keys(h, "home_rel launch_rel work_rel")),
+        ("累计平移与单次平移 · m", [h + ".shift", POS + ".delta_z"]),
+        (
+            "Z 重置计数与丢失次数",
+            [POS + ".z_reset_counter", h + ".reset_count", h + ".reset_faults"],
+        ),
     )
     add(
         "高度控制",
@@ -235,15 +260,17 @@ def builtin():
     return out
 
 
-class Chart(W.QWidget):
+class Chart(W.QWidget, Timeline):
     def __init__(self, main, spec):
         super().__init__()
         self.m = main
+        self.setAcceptDrops(True)
         self.spec = spec
         lay = vertical(self)
         self.p = plot()
         self.p.setClipToView(True)
         self.p.setDownsampling(auto=True, mode="peak")
+        self.p.getPlotItem().setMouseEnabled(x=True, y=True)
         self.legend = self.p.addLegend(
             offset=(8, 6),
             labelTextSize="9pt",
@@ -254,8 +281,8 @@ class Chart(W.QWidget):
         self.cursor = pg.InfiniteLine(0, pen=pg.mkPen("#89a7ca", style=C.Qt.DashLine))
         self.p.addItem(self.cursor, ignoreBounds=True)
         self.lines = [
-            pg.InfiniteLine(pos=0, movable=True, pen=pg.mkPen(c, width=1.4))
-            for c in ["#ffb760", "#b693ff"]
+            pg.InfiniteLine(pos=0, label=name, labelOpts=dict(position=.15,color=c), pen=pg.mkPen(c, width=1.4))
+            for name,c in zip("AB",["#ffb760", "#b693ff"])
         ]
         for l in self.lines:
             self.p.addItem(l, ignoreBounds=True)
@@ -265,18 +292,35 @@ class Chart(W.QWidget):
         self.info = W.QLabel("")
         self.info.setObjectName("hint")
         self.info.setMinimumWidth(30)
+        self.info.setTextFormat(C.Qt.PlainText)
         self.info.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Fixed)
-        self.p.scene().sigMouseMoved.connect(self.hover)
-        self.p.scene().sigMouseClicked.connect(self.click)
-        self.follow = True
+        self.horizontal = pg.InfiniteLine(
+            angle=0, pen=pg.mkPen("#8295ab", style=C.Qt.DotLine)
+        )
+        self.p.addItem(self.horizontal, ignoreBounds=True)
+        self.horizontal.hide()
+        self.gestures()
+        self.event_key = None
+        self.flags = []
+        self.shown_events = []
+        self.drawn = self.private_x = None
+        self.sync_btn = W.QCheckBox("同步")
+        self.sync_btn.setChecked(self.linked)
+        self.sync_btn.toggled.connect(self.set_sync)
+        self.follow = not spec.get("xrange")
+        if not self.follow:
+            self.set_window(*spec["xrange"])
+        if spec.get("yrange"):
+            self.vb.setYRange(*spec["yrange"],padding=0)
         self.series = []
         self.rebuild()
         lay.addWidget(self.p, 1)
         lay.addLayout(
             row(
                 self.info,
-                btn("＋", self.add, "将勾选变量追加到本图"),
-                btn("双标", self.mark),
+                self.sync_btn,
+                btn("A/B", self.mark, "拖动两条测量线选区"),
+                btn("统计", self.stats),
                 btn("跟随", self.reset),
                 btn("设置", self.edit),
                 btn("放大", self.maximize),
@@ -295,10 +339,9 @@ class Chart(W.QWidget):
     def manual(self, *_):
         self.follow = False
 
-    def reset(self):
-        self.follow = True
-        self.vb.enableAutoRange(axis="y")
-        self.update_data()
+    def stats(self):
+        self.m.activate(self)
+        self.m.statistics()
 
     def add(self):
         for k in self.m.selected():
@@ -314,99 +357,100 @@ class Chart(W.QWidget):
         return [c["key"] for c in self.spec["curves"]]
 
     def rebuild(self):
+        self.drawn = None
+        self.solo = self.before_click = None
+        for overlay in getattr(self,"overlay",[]):
+            self.p.removeItem(overlay)
+        self.overlay = []
         for _, l in self.series:
             self.p.removeItem(l)
         self.legend.clear()
         self.series = []
         for c in self.spec["curves"]:
-            if not c["show"]:
-                continue
             unit = describe(c["key"])[1] if c["unit"] == "原值" else c["unit"]
             l = self.p.plot(
-                name=c["alias"] + (" · " + unit if unit else ""),
-                pen=pg.mkPen(c["color"], width=1.55),
+                name=escape(c["alias"] + (" · " + unit if unit else "")),
+                pen=pg.mkPen(c["color"], width=c.get("width",1)),
                 connect="finite",
             )
             self.series.append((c, l))
+            for part in self.legend.items[-1]:
+                part.setToolTip("单击显隐 · 双击独显或还原 · 右键编辑")
 
-    def mark(self):
-        a, b = self.vb.viewRange()[0]
-        show = not self.lines[0].isVisible()
-        for l, x in zip(self.lines, [a + 0.25 * (b - a), a + 0.75 * (b - a)]):
-            l.setValue(x)
-            l.setVisible(show)
+        self.apply_visibility()
+        if getattr(self.m,"overlay_source",None):
+            self.add_overlay(self.m.overlay_source)
+        self.m.changed()
 
-    def hover(self, pos):
-        if self.p.sceneBoundingRect().contains(pos):
-            x = self.vb.mapSceneToView(pos).x()
-            self.cursor.setValue(x)
-            self.readout(x)
+    def add_overlay(self,s):
+        for c,_ in self.series:
+            t,y = s.observed(c["key"],0,s.end)
+            l = self.p.plot(t,y*factor_for(c["unit"]),connect="finite",
+                            pen=G.QPen(G.QColor(c["color"]),1,C.Qt.DashLine))
+            self.overlay.append(l)
+            l.setVisible(c["show"])
 
-    def click(self, event):
-        if event.double():
-            self.m.seek(self.vb.mapSceneToView(event.scenePos()).x())
+    def eventFilter(self,obj,event):
+        return self.gesture(obj,event)
 
-    def readout(self, x):
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasFormat("application/x-qabstractitemmodeldatalist"):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.m.activate(self)
+        keys = [i.data(0, 256) for i in self.m.tree.selectedItems() if i.parent()]
+        self.m.select(self.keys() + keys)
+        e.acceptProposedAction()
+
+    def readout(self,x):
         vals = [f"{x:.3f} s"]
-        for c, l in self.series:
-            t, y = l.getOriginalDataset()
-            if t is not None and len(t):
-                i = t.searchsorted(x, "right") - 1
-                if (
-                    i < 0
-                    or not np.isfinite(y[i])
-                    or x - t[i] > max(0.25, 3 * (t[i] - t[i - 2]) if i > 1 else 0)
-                ):
-                    vals.append(c["alias"] + " —")
-                    continue
-                vals.append(f"{c['alias']} {y[i]:.4g}")
-        self.info.setText("    ".join(vals))
-        self.info.setToolTip(self.info.text())
+        span = self.measure()
+        if span:
+            a,b = span
+            vals = [f"A {a:.4f}   B {b:.4f}   Δt {b-a:.5f} s"]
+        for c,_ in self.series:
+            if not c["show"]:
+                continue
+            k = c["key"]
+            scale = factor_for(c["unit"])
+            v = ((self.m.s.value(k,b)-self.m.s.value(k,a)) if span else self.m.s.value(k,x))*scale
+            vals.append(("Δ" if span else "")+c["alias"]+" "+(f"{v:.5g}" if np.isfinite(v) else "—"))
+        text = "    ".join(vals)
+        self.info.setText(self.info.fontMetrics().elidedText(text,C.Qt.ElideRight,max(20,self.info.width())))
+        self.info.setToolTip(text)
 
     def update_data(self):
         if not self.isVisible():
             return
-        lo, hi = self.m.bounds()
         if self.follow:
-            self.p.setXRange(lo, hi, padding=0)
+            lo,hi = self.m.bounds()
         else:
-            lo, hi = self.vb.viewRange()[0]
-        for c, l in self.series:
-            t, y = self.m.s.observed(c["key"], lo, hi)
-            if self.m.s.live and len(t) and t[-1] > self.m.now:
-                stop = t.searchsorted(self.m.now, "right")
-                t = t[:stop]
-                y = y[:stop]
-            unit = c["unit"]
-            factor = {
-                "°": 180 / np.pi,
-                "°/s": 180 / np.pi,
-                "g": 1 / 9.80665,
-                "cm": 100,
-                "mm": 1000,
-                "ms": 0.001,
-                "s": 1e-6,
-                "高度 ↑": -1,
-            }.get(unit, 1)
-            y = np.asarray(y, dtype=float) * factor
-            if len(t) > 3:
-                holes = np.where(np.diff(t) > 3.5 / max(0.001, rate(t)))[0] + 1
-                if len(holes):
-                    y = np.insert(y, holes, np.nan)
-                    t = np.insert(t, holes, t[holes])
-            l.setData(t, y)
-        self.cursor.setValue(self.m.now)
-        if self.lines[0].isVisible():
-            a, b = [l.value() for l in self.lines]
-            text = f"Δt {b - a:.5f} s"
-            for c, l in self.series:
-                t, y = l.getOriginalDataset()
-                if t is not None and len(t):
-                    text += f"   Δ{c['alias']} {np.interp(b, t, y) - np.interp(a, t, y):.4g}"
-            self.info.setText(text)
-            self.info.setToolTip(text)
-        else:
-            self.readout(self.m.now)
+            lo,hi = self.vb.viewRange()[0]
+        self.plot_events(lo,hi)
+        frame = (lo,hi,self.m.s.end if self.m.s.live and self.m.running else None)
+        if self.drawn != frame:
+            self.drawn = frame
+            if self.follow:
+                self.p.setXRange(lo,hi,padding=0)
+            for c,l in self.series:
+                if not c["show"]:
+                    continue
+                t,y = self.m.s.observed(c["key"],lo,hi)
+                y = np.asarray(y,dtype=float)*factor_for(c["unit"])
+                if len(t)>3:
+                    holes = np.where(np.diff(t)>3.5/max(.001,rate(t)))[0]+1
+                    if len(holes):
+                        y = np.insert(y,holes,np.nan)
+                        t = np.insert(t,holes,t[holes])
+                l.setData(t,y)
+        x = self.m.now
+        if self.linked and self.m.locked:
+            x = self.m.cursor_x
+        elif not self.linked and self.private_x is not None:
+            x = self.private_x
+        self.cursor.setValue(x)
+        self.readout(x)
 
     def edit(self):
         d = W.QDialog(self)
@@ -415,7 +459,9 @@ class Chart(W.QWidget):
         title = W.QLineEdit(self.spec["title"])
         low, high = W.QLineEdit(), W.QLineEdit()
         auto = W.QCheckBox("自动 Y 轴")
-        auto.setChecked(True)
+        auto.setChecked(bool(self.vb.autoRangeEnabled()[1]))
+        low.setText(f"{self.vb.viewRange()[1][0]:.7g}")
+        high.setText(f"{self.vb.viewRange()[1][1]:.7g}")
         lay.addLayout(row(title, auto, low, high))
         grid = W.QGridLayout()
         lay.addLayout(grid)
@@ -434,12 +480,17 @@ class Chart(W.QWidget):
                 if col.isValid():
                     w.setText(col.name())
 
+            width = W.QDoubleSpinBox()
+            width.setRange(.5,8.)
+            width.setSingleStep(.5)
+            width.setValue(c.get("width",1))
+            width.setSuffix(" px")
             remove = W.QCheckBox("移除")
             for j, widget in enumerate(
-                (show, name, unit, color, btn("选色", choose), remove)
+                (show, name, unit, color, btn("选色", choose), width, remove)
             ):
                 grid.addWidget(widget, i, j)
-            controls.append((show, name, unit, color, remove))
+            controls.append((show, name, unit, color, width, remove))
         lay.addLayout(
             row(
                 btn(
@@ -459,22 +510,26 @@ class Chart(W.QWidget):
                     alias=n.text(),
                     unit=u.currentText(),
                     color=c.text() if G.QColor(c.text()).isValid() else COLORS[0],
-                    show=h.isChecked(),
+                    show=h.isChecked(), width=w.value(),
                 )
-                for h, n, u, c, r in controls
+                for h, n, u, c, w, r in controls
                 if not r.isChecked()
             ]
             self.rebuild()
-            self.reset()
+            self.m.activate(self, True)
+            self.vb.enableAutoRange(axis="y")
             if not auto.isChecked():
                 try:
-                    self.p.setYRange(float(low.text()), float(high.text()), padding=0)
+                    a,b = float(low.text()),float(high.text())
+                    if not np.isfinite([a,b]).all() or a>=b:
+                        raise ValueError()
+                    self.p.setYRange(a,b,padding=0)
                 except ValueError:
                     self.m.note("纵轴范围无效，使用自动范围")
             self.m.subscribe()
 
 
-class Frequency(W.QWidget):
+class Frequency(W.QWidget, Gestures):
     def __init__(self, m):
         super().__init__()
         self.m = m
@@ -492,7 +547,13 @@ class Frequency(W.QWidget):
         lay.addLayout(row(self.type, self.n, self.win, self.log))
         lay.addLayout(row(self.low, self.high, btn("导出频谱", self.save)))
         self.p = plot()
-        self.p.addLegend(offset=(5, 2))
+        self.legend = self.p.addLegend(offset=(5,2),colCount=2,verSpacing=-4)
+        self.series = []
+        self.styles = {}
+        self.excluded = set()
+        self.manual_view = False
+        self.last_frame = None
+        self.gestures(True)
         self.msg = W.QLabel()
         self.msg.setWordWrap(True)
         self.msg.setMaximumHeight(68)
@@ -502,6 +563,69 @@ class Frequency(W.QWidget):
         lay.addWidget(self.msg)
         self.output = []
 
+        self.frozen = False
+        for box in [self.type, self.n, self.win]:
+            box.currentIndexChanged.connect(self.reset_probe)
+        for box in [self.low, self.high]:
+            box.valueChanged.connect(self.reset_probe)
+        self.log.toggled.connect(self.reset_probe)
+        self.type.currentIndexChanged.connect(self.reset)
+        self.bins = []
+        self.cross = pg.InfiniteLine(pen="#e7ad50")
+        self.probe = W.QLabel("左键拖动读数 · 松开锁定 · Esc 解除")
+        self.probe.setMinimumWidth(10)
+        self.probe.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+        lay.addWidget(self.probe)
+        self.freq_line = pg.InfiniteLine(angle=0,pen="#e7ad50")
+
+    def eventFilter(self,obj,event):
+        return self.gesture(obj,event)
+
+    def reset(self):
+        self.manual_view = False
+        self.p.enableAutoRange()
+        self.reset_probe()
+
+    def keys(self):
+        return [k for k in self.m.selected() if k not in self.excluded][:1 if self.type.currentIndex()>=2 else 8]
+
+    def restore_curves(self):
+        self.excluded.clear()
+        self.reset_probe()
+        self.m.subscribe()
+
+    def reset_probe(self, *_):
+        self.last_frame = None
+        self.frozen = False
+        self.m.changed()
+
+    def inspect(self, pos):
+        if self.frozen or not self.bins:
+            return
+        pt = self.p.getViewBox().mapSceneToView(pos)
+        x = pt.y() if self.type.currentIndex() == 2 else pt.x()
+        texts = []
+        for key, f, y, ts, z in self.bins:
+            if self.type.currentIndex()<2 and not self.styles.get(key,{}).get("show",True):
+                continue
+            j = min(len(f) - 1, int(f.searchsorted(x)))
+            if j and x - f[j - 1] < f[j] - x:
+                j -= 1
+            a = y[j]
+            if self.type.currentIndex() == 2:
+                a = z[j, np.argmin(abs(ts - pt.x()))]
+            texts.append(f"{short(key)}  {f[j]:.4f} Hz  {a:.6g}")
+        if not texts:
+            self.probe.setText("当前无可见曲线")
+            return
+        self.cross.setValue(pt.x() if self.type.currentIndex()==2 else x)
+        self.cross.show()
+        if self.type.currentIndex()==2:
+            self.freq_line.setValue(f[j])
+            self.freq_line.show()
+        self.probe.setText("   ·   ".join(texts))
+        self.probe.setToolTip(self.probe.text())
+
     def save(self):
         if self.output:
             self.m.csv(["key", "frequency_hz", "value", "mode"], self.output)
@@ -509,7 +633,21 @@ class Frequency(W.QWidget):
     def refresh(self):
         if not self.isVisible():
             return
+        if self.frozen:
+            return
+        frame = (id(self.m.s),tuple(self.keys()),self.m.interval(),self.m.s.end if self.m.s.live else 0)
+        if self.last_frame == frame:
+            return
+        self.last_frame = frame
         self.p.clear()
+        self.legend.clear()
+        self.series = []
+        self.probe.setText("左键拖动读数 · 松开锁定 · Esc 解除")
+        self.p.addItem(self.freq_line,ignoreBounds=True)
+        self.cross.hide()
+        self.freq_line.hide()
+        self.bins = []
+        self.p.addItem(self.cross, ignoreBounds=True)
         self.output = []
         mode = self.type.currentIndex()
         self.p.setLogMode(False, self.log.isChecked() and mode < 2)
@@ -518,7 +656,7 @@ class Frequency(W.QWidget):
             "left", ["幅值", "功率 / Hz", "频率 / Hz", "时间切片 · dB"][mode]
         )
         notes = []
-        for i, k in enumerate(self.m.selected()[: 1 if mode >= 2 else 8]):
+        for i, k in enumerate(self.keys()):
             pair = self.m.s.observed(k, *self.m.interval())
             try:
                 f, y, x, z, note = spectrum(
@@ -528,6 +666,7 @@ class Frequency(W.QWidget):
                 f, y, z = f[use], y[use], z[use]
                 if not len(f):
                     raise ValueError("频率范围超出奈奎斯特频率")
+                self.bins.append((k, f, y, x, z))
                 peaks = find_peaks(y)[0]
                 peaks = peaks[np.argsort(-y[peaks])[:3]]
                 notes.append(
@@ -541,7 +680,9 @@ class Frequency(W.QWidget):
                     zip([k] * len(f), f, y, [self.type.currentText()] * len(f))
                 )
                 if mode < 2:
-                    self.p.plot(f, y, pen=pg.mkPen(COLORS[i], width=1.6), name=short(k))
+                    spec = self.styles.setdefault(k,dict(key=k,color=COLORS[i],alias=short(k),width=1.6,show=True))
+                    line = self.p.plot(f,y,pen=pg.mkPen(spec["color"],width=spec["width"]),name=escape(spec["alias"]))
+                    self.series.append((spec,line))
                 elif mode == 2:
                     img = pg.ImageItem(z.T, axisOrder="col-major")
                     img.setLookupTable(pg.colormap.get("viridis").getLookupTable())
@@ -565,11 +706,13 @@ class Frequency(W.QWidget):
                         )
             except ValueError as ex:
                 notes.append(k + "  " + str(ex))
+        self.apply_visibility()
         self.msg.setText(
             "\n".join(notes) or "请在变量树勾选曲线，时频图和瀑布图仅显示首条"
         )
         self.msg.setToolTip("\n".join(notes))
-        self.p.enableAutoRange()
+        if self.type.currentIndex() == 2 and not self.manual_view:
+            self.p.enableAutoRange()
 
 
 class Flight(W.QWidget):
@@ -600,6 +743,7 @@ class Flight(W.QWidget):
         scale.setValue(1)
         scale.setSingleStep(0.1)
         scale.setPrefix("×")
+        self.ghost, self.arrows, self.scale = ghost, arrows, scale
         ghost.toggled.connect(lambda x: setattr(self.scene, "ghost", x))
         arrows.toggled.connect(lambda x: setattr(self.scene, "arrows", x))
         scale.valueChanged.connect(lambda x: setattr(self.scene, "model_scale", x))
@@ -607,6 +751,8 @@ class Flight(W.QWidget):
         l.addWidget(self.scene, 1)
         self.xy = plot()
         self.xy.setAspectLocked()
+        self.xy_lines = [self.xy.plot(pen=color,connect="finite") for color in COLORS[:2]]
+        self.track_frame = None
         self.xy.setLabel("bottom", "东 / m")
         self.xy.setLabel("left", "北 / m")
         self.xy.setMaximumHeight(210)
@@ -638,20 +784,20 @@ class Flight(W.QWidget):
         if not self.isVisible():
             return
         s = self.m.s
-        now = self.m.now
+        now = self.m.cursor_x if self.m.locked else self.m.now
         self.scene.s = s
         self.scene.now = now
-        if slow:
-            self.scene.trails = tracks(s, 0, now)
+        track_frame = (id(s),self.m.start_time(),now,self.xy.isVisible())
+        if slow and self.track_frame != track_frame:
+            self.track_frame = track_frame
+            self.scene.trails = tracks(s, self.m.start_time(), now)
             if self.xy.isVisible():
-                self.xy.clear()
-                for i, a in enumerate(self.scene.trails):
-                    if len(a):
-                        self.xy.plot(a[:, 0], a[:, 1], pen=COLORS[i], connect="finite")
+                for line, a in zip(self.xy_lines,self.scene.trails):
+                    line.setData(a[:,0],a[:,1])
             vals = [s.value(POS + "." + k, now) for k in ["vx", "vy", "vz"]]
             self.info.setText(
                 f"速度 {np.linalg.norm(vals):.2f} m/s  ·  剩余 {s.value('battery_status.remaining', now) * 100:.0f}%".replace(
                     "nan", "—"
                 )
             )
-        self.scene.request_frame(force=self.m.dirty)
+        self.scene.request_frame(force=self.m.dirty and not self.m.running)

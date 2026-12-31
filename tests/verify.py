@@ -90,15 +90,8 @@ for name in list(m.forms):
     cycle()
     assert m.charts
 m.fftDock.hide()
-for view in diagnostics.PAGES:
-    m.apply_template(view)
-    m.seek(13)
-    cycle()
-    assert len(m.charts) == 3 and m.diagbar.isVisible()
-    assert all(box.text() != "—" for box in m.readouts)
-    if view == "高度目标与保护":
-        assert "缺测" in m.readouts[1].text() and "缺测" in m.readouts[3].text()
-    m.grab().save(str(ROOT / "test-output" / (view + ".png")))
+assert not any(a.text() == "高度与板外" for a in m.menuBar().actions())
+assert len(m.viewmenu.actions()) == 2
 m.apply_template("角速度环")
 m.templates.setCurrentText("角速度环")
 assert (

@@ -98,6 +98,9 @@ class Link(threading.Thread):
         self.stop_event = threading.Event()
         self.events = queue.Queue(120)
         self.want = {}
+        self.control = queue.Queue(8)
+        self.caps = {}
+        self.applied = {}
         self.stats = "连接中"
         self.skip = 0
 
@@ -143,9 +146,16 @@ class Link(threading.Thread):
             if not b or len(buf) > 4000000:
                 raise ValueError("目录不完整")
             buf += b
+            if buf.startswith(b"BUSY"):
+                raise ValueError("客户端已满，稍后再试")
         raw, buf = buf.split(b"\nEND\n", 1)
         s = parse_catalog(raw.decode().splitlines())
+        self.caps = {}
+        self.applied = {}
         self.post("new", s)
+        params = {}
+        fetch = None
+        requested = 0
         epoch = random.randint(1, 100000000)
         applied = None
         pending = {}
@@ -168,6 +178,18 @@ class Link(threading.Thread):
                 ping = now
                 if ping_at is None:
                     ping_at = now
+            if (
+                self.caps
+                and now - requested > 1.1
+                and fetch is None
+                and not self.control.empty()
+            ):
+                fetch = self.control.get_nowait()
+                params = {}
+                requested = now
+                c.sendall(b"PARAMS\n")
+            if fetch and now - requested > 12:
+                raise TimeoutError("参数快照超时")
             want = {k: v for k, v in self.want.items() if k in s.wire}
             if applied != want and now - sub > 0.28:
                 applied = want
@@ -184,7 +206,7 @@ class Link(threading.Thread):
                 else:
                     epoch += 1
                     req = "".join(f" {s.wire[k]}:{v}" for k, v in want.items())
-                    pending[epoch] = list(want)
+                    pending[epoch] = want
                     c.sendall(
                         f"SUB {epoch} {0 if self.tcp else u.getsockname()[1]} {len(want)}{req}\n".encode()
                     )
@@ -212,12 +234,31 @@ class Link(threading.Thread):
                     alive = now
                     if line.startswith(b"OK "):
                         version = int(line.split()[1])
-                        keys = pending.pop(version)
+                        self.applied = pending.pop(version, {})
+                        keys = list(self.applied)
                         seq = None
                     elif line.startswith(b"ERR"):
                         self.post("warn", "飞控拒绝更改订阅，请检查频率和数量")
                         pending.clear()
+                    elif line.startswith(b"PARAM ") and fetch:
+                        _, name, value = line.decode().split()
+                        if len(params) < 12000:
+                            params[name] = value
+                    elif line == b"PARAM_END" and fetch:
+                        self.post("params", (fetch, params))
+                        fetch = None
+                    elif line == b"PARAM_BUSY" and fetch:
+                        self.post("warn", "参数读取忙，请稍后补采")
+                        fetch = None
                     elif line.startswith(b"PONG "):
+                        parts = line.split()
+                        if len(parts) == 13 and parts[2] == b"V21":
+                            self.caps = dict(
+                                zip(
+                                    "clients scale free cpu fields hz rate bw policy".split(),
+                                    map(int, parts[3:-1]),
+                                )
+                            )
                         if ping_at is not None:
                             rtt = (time.perf_counter() - ping_at) * 1000
                             ping_at = None
@@ -242,7 +283,7 @@ class Link(threading.Thread):
                 for i, us, y in SAMPLE.iter_unpack(b[12:]):
                     if i < len(keys):
                         rows.append((us, keys[i], y))
-            if now - batch >= 0.04:
+            if now - batch >= 0.025:
                 if rows:
                     self.rec.push(rows)
                     self.post("data", rows)
@@ -259,6 +300,8 @@ class Link(threading.Thread):
                 )
                 mode = "TCP" if self.tcp else "TCP+UDP"
                 self.stats = f"{mode}  {c.getsockname()[0]}  RTT {rtt:.1f} ms   ·   {received / 1024 / (now - last):.1f} KiB/s   ·   序号缺口 {lost / max(1, got + lost):.2%}   ·   板端丢帧 {boarddrop}   ·   本地积压丢批 {self.skip}   ·   订阅 {len(keys)}"
+                if self.caps:
+                    self.stats += f"   ·   {self.caps['clients']} 台   分配 {self.caps['scale'] / 10:g}%   观测线程 {self.caps['cpu']}%"
                 received = 0
                 last = now
 
@@ -271,9 +314,29 @@ def append(s, rows, cache):
         by[k].append(((stamp - s.origin) * 1e-6, v))
     for k, a in by.items():
         t, y = np.asarray(a).T
-        old, values = s.pair(k)
-        if len(old):
-            take = t > old[-1]
-            t, y = np.r_[old, t[take]], np.r_[values, y[take]]
-        i = max(t.searchsorted(t[-1] - cache), len(t) - 300000)
-        s.add(k, t[i:], y[i:])
+        # Grow geometrically and compact only when the spare tail is exhausted.
+        if not hasattr(s, "buffers"):
+            s.buffers = {}
+        buf, n = s.buffers.get(k, (None, 0))
+        if n:
+            take = t > buf[0, n - 1]
+            t, y = t[take], y[take]
+        if not len(t):
+            continue
+        if len(t) > 1 and not np.all(t[1:] > t[:-1]):
+            take = np.r_[True, t[1:] > np.maximum.accumulate(t[:-1])]
+            t, y = t[take], y[take]
+        if buf is None or n + len(t) > buf.shape[1]:
+            start = max(buf[0, :n].searchsorted(t[-1] - cache), n - 300000) if n else 0
+            size = max(256, 2 * (n - start + len(t)))
+            replacement = np.empty((2, size))
+            if n > start:
+                replacement[:, : n - start] = buf[:, start:n]
+            n -= start
+            buf = replacement
+        buf[0, n : n + len(t)] = t
+        buf[1, n : n + len(t)] = y
+        n += len(t)
+        s.buffers[k] = (buf, n)
+        start = max(buf[0, :n].searchsorted(t[-1] - cache), n - 300000)
+        s.add(k, buf[0, start:n], buf[1, start:n])

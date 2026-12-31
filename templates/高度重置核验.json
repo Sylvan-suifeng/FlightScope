@@ -1,0 +1,108 @@
+{
+  "plots": [
+    {
+      "title": "原点与反馈 · 本地 Z ↓ m",
+      "curves": [
+        {
+          "key": "height_reference_status.local_z",
+          "color": "#28ddc4",
+          "alias": "本地 Z ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.home_z",
+          "color": "#ffb760",
+          "alias": "Home 原点",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.takeoff_z",
+          "color": "#7baaff",
+          "alias": "起飞原点",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.work_z",
+          "color": "#ee80b9",
+          "alias": "工作原点",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "重置前后相对 Z ↓ m",
+      "curves": [
+        {
+          "key": "height_reference_status.home_rel",
+          "color": "#28ddc4",
+          "alias": "Home ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.launch_rel",
+          "color": "#ffb760",
+          "alias": "起飞点 ↓",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.work_rel",
+          "color": "#7baaff",
+          "alias": "工作点 ↓",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "累计平移与单次平移 · m",
+      "curves": [
+        {
+          "key": "height_reference_status.shift",
+          "color": "#28ddc4",
+          "alias": "本地累计平移",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "vehicle_local_position.delta_z",
+          "color": "#ffb760",
+          "alias": "位置 / delta_z",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    },
+    {
+      "title": "Z 重置计数与丢失次数",
+      "curves": [
+        {
+          "key": "vehicle_local_position.z_reset_counter",
+          "color": "#28ddc4",
+          "alias": "位置 / z_reset_counter",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.reset_count",
+          "color": "#ffb760",
+          "alias": "Z 重置计数",
+          "unit": "原值",
+          "show": true
+        },
+        {
+          "key": "height_reference_status.reset_faults",
+          "color": "#7baaff",
+          "alias": "重置补偿失效次数",
+          "unit": "原值",
+          "show": true
+        }
+      ]
+    }
+  ]
+}

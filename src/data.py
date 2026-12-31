@@ -101,6 +101,19 @@ HEIGHT_BITS = {
 }
 
 
+AGL_TARGET = "height_conversion.agl_target_up"
+CONVERSION_INPUT = "height_conversion.input_z"
+CONVERSION_MODE = "height_conversion.height_mask"
+CONVERSION_OP = "height_conversion.operation"
+
+
+def flag_ok(value, bit):
+    # Zero denotes a command event, not an origin edit.
+    if not np.isfinite(value) or not 0 <= value <= 65535 or value != int(value):
+        return False
+    return value == 0 if bit == 0 else (int(value) & bit) == bit
+
+
 def validity(key):
     t, _, f = key.partition(".")
     bits = dict(
@@ -116,6 +129,20 @@ def validity(key):
         agl=32,
         amsl=128,
     )
+    if t == "height_conversion" and f in (
+        "input_z",
+        "converted_z",
+        "applied_z",
+        "fixed_ground",
+        "agl_target_up",
+        "height_mask",
+        "type_mask",
+        "fault",
+        "protection",
+    ):
+        return CONVERSION_OP, 0
+    if t == "height_reference_status" and f == "fusion_mask":
+        return t + ".fusion_valid", 1
     if t == "height_reference_status" and f in bits:
         return t + ".valid", bits[f]
     if t == "vehicle_height" and f in ("z", "vz", "ground_z"):
@@ -247,11 +274,22 @@ def describe(key):
         voltage_v="V", current_a="A", current_distance="m", temperature="°C"
     ).get(f, unit)
     if t in ("height_reference_status", "height_conversion"):
+        codes = dict(
+            reset_count="Z 重置计数",
+            reset_faults="重置补偿失效次数",
+            valid="有效位",
+            fusion_mask="高度融合位",
+            operation="零点编辑操作",
+            height_mask="高度模式掩码",
+        )
+        if f in codes:
+            return codes[f], ""
         names = dict(
             local_z="本地 Z ↓",
             converted_z="换算目标 ↓",
             applied_z="限幅目标 ↓",
-            input_z="输入 Z",
+            input_z="输入 Z（原参考）",
+            agl_target_up="离地目标 ↑",
             home_rel="Home ↓",
             launch_rel="起飞点 ↓",
             work_rel="工作点 ↓",
@@ -262,6 +300,8 @@ def describe(key):
             home_z="Home 原点",
             work_z="工作原点",
             takeoff_z="起飞原点",
+            shift="本地累计平移",
+            fixed_ground="锁定地面 Z ↓",
         )
         if f in names:
             return names[f], "m"
@@ -313,7 +353,24 @@ class Source:
         self.available.add(key.split(".")[0])
         self.end = max(self.end, float(t[-1]))
 
+    def matching(self, key, t):
+        x, y = self.series.get(key, EMPTY)
+        if not len(x):
+            return np.full(len(t), np.nan)
+        i = x.searchsorted(t).clip(max=len(x) - 1)
+        return np.where(x[i] == t, y[i], np.nan)
+
     def pair(self, key, lo=None, hi=None):
+        if key == AGL_TARGET:
+            # Only bare continuous-ground mode uses the status gear convention.
+            # An explicit reference override could refer to a different point.
+            t, y = self.pair(CONVERSION_INPUT, lo, hi)
+            return t, np.where(
+                (self.matching(CONVERSION_MODE, t) == 32)
+                & (self.matching(CONVERSION_OP, t) == 0),
+                -y,
+                np.nan,
+            )
         pair = self.series.get(key, EMPTY)
         return pair if lo is None else window(pair, lo, hi)
 
@@ -323,13 +380,25 @@ class Source:
         if not check or not len(t):
             return t, y
         flag, bit = check
-        ft, mask = self.pair(flag)
-        if not len(ft):
-            return t, np.full(len(t), np.nan)
-        idx = ft.searchsorted(t).clip(max=len(ft) - 1)
-        # Only a flag from the SAME status snapshot authorizes a measurement.
-        ok = (ft[idx] == t) & ((mask[idx].astype(int) & bit) == bit)
+        flags = self.matching(flag, t)
+        finite = (
+            np.isfinite(flags)
+            & (flags >= 0)
+            & (flags <= 65535)
+            & (flags == np.floor(flags))
+        )
+        masks = np.where(finite, flags, 0).astype(np.int64)
+        ok = finite & ((masks == 0) if bit == 0 else ((masks & bit) == bit))
         return t, np.where(ok, y, np.nan)
+
+    def sample_valid(self, key, x):
+        check = validity(key)
+        if check is None:
+            return True
+        flag, bit = check
+        t, v = self.series.get(flag, EMPTY)
+        i = t.searchsorted(x)
+        return i < len(t) and t[i] == x and flag_ok(v[i], bit)
 
     def value(self, key, x, default=np.nan):
         t, y = self.pair(key)
@@ -359,7 +428,16 @@ class Source:
             if not all(k in self.series for k in keys):
                 continue
             t = self.pair(keys[0])[0]
-            a = np.column_stack([aligned(self.pair(k), t) for k in keys])
+            original = t
+            anglekey = topic + ".roll"
+            old = self.pair(anglekey)[0]
+            if self.live and len(old):
+                t = t[t.searchsorted(old[-1], "right") :]
+                if not len(t):
+                    continue
+            a = np.column_stack(
+                [aligned(self.pair(k, t[0] - 1, t[-1] + 1), t) for k in keys]
+            )
             valid = np.isfinite(a).all(1) & (np.linalg.norm(a, axis=1) > 0.1)
             if not valid.any():
                 continue
@@ -368,19 +446,30 @@ class Source:
                 "xyz"
             )
             for j, k in enumerate(["roll", "pitch", "yaw"]):
-                self.add(topic + "." + k, t, angles[:, j])
+                key = topic + "." + k
+                ot, ov = self.pair(key)
+                if self.live and len(ot):
+                    first = ot.searchsorted(original[0])
+                    self.add(key, np.r_[ot[first:], t], np.r_[ov[first:], angles[:, j]])
+                else:
+                    self.add(key, t, angles[:, j])
 
 
-def load(path):
+def load(path, review=True):
+    u = None
     s = Source(Path(path).name)
     if str(path).lower().endswith(".csv"):
         rows = {}
         with open(path, encoding="utf-8-sig", newline="") as f:
             for row in csv.DictReader(f):
-                rows.setdefault(row["key"], []).append(
-                    (int(row["timestamp_us"]), float(row["value"]))
-                )
-        s.origin = min(x[0][0] for x in rows.values())
+                try:
+                    stamp, value = int(row["timestamp_us"]), float(row["value"])
+                except (ValueError, TypeError):
+                    if Path(path).name == "samples.csv":
+                        continue
+                    raise
+                rows.setdefault(row["key"], []).append((stamp, value))
+        s.origin = min((stamp for values in rows.values() for stamp,_ in values), default=0)
         for k, x in rows.items():
             t, y = np.array(sorted(x)).T
             s.add(k, (t - s.origin) * 1e-6, y)
@@ -406,6 +495,9 @@ def load(path):
     if not s.series:
         raise ValueError("未发现包含时间戳的数值字段")
     s.derive()
+    if review:
+        from review import index
+        index(s, path, u)
     return s
 
 
@@ -425,6 +517,16 @@ def demo():
     def vec(v, prefix="xyz"):
         return {f"{prefix}[{i}]": x for i, x in enumerate(v)}
 
+    put(
+        "vehicle_status",
+        dict(
+            arming_state=np.where((t >= 1) & (t < 119), 2, 1),
+            nav_state=np.where(t < 30, 2, 14),
+            failsafe=0,
+        ),
+        50,
+    )
+    put("vehicle_land_detected", dict(landed=(t < 2) | (t >= 118)), 50)
     u = np.clip(t / 6, 0, 1) * np.clip((120 - t) / 6, 0, 1)
     angles = lambda a: np.column_stack(
         [0.21 * np.sin(a * 1.65), 0.13 * np.cos(a * 1.23), 0.5 * np.sin(0.44 * a)]
@@ -522,9 +624,15 @@ def demo():
         armed=1,
     )
 
-    hold = (t >= 12) & (t < 18)
+    hold = ~good
     goal = np.where(hold, -z[np.searchsorted(t, 12)], -3 * u)
-    smooth = signal.lfilter([0.02], [1, -0.98], goal)
+    # Demo Z is latched on range loss and slew-limited after recovery.
+    smooth = np.zeros_like(goal)
+    for i in range(10, len(goal), 10):
+        prev = smooth[i - 1]
+        smooth[i : i + 10] = (
+            goal[i] if hold[i] else prev + max(-0.03, min(0.03, goal[i] - prev))
+        )
     vx, vy = np.gradient(p[:2], 0.002, axis=1)
     yaw_rate = np.gradient(actual[:, 2], 0.002)
     put(
@@ -546,6 +654,8 @@ def demo():
             fusion_mask=height["fusion_mask"],
             fusion_valid=1,
             reset_count=0,
+            reset_faults=0,
+            shift=0,
             custom=(t >= 65),
             frozen=(t > 0.2),
         ),

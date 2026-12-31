@@ -18,12 +18,15 @@ def exercise(app, main, report: Path):
     gaps = []
     last = time.perf_counter()
     count = 0
+    draws = []
     frames = 0
     draw = scene.draw
 
     def traced(painter):
         nonlocal frames
+        start = time.perf_counter()
         draw(painter)
+        draws.append(time.perf_counter()-start)
         frames += 1
 
     scene.draw = traced
@@ -37,9 +40,10 @@ def exercise(app, main, report: Path):
         try:
             if count == 80:
                 if frames < 20 or max(gaps) > 2:
-                    raise RuntimeError(f"UI stalled: frames={frames}, max={max(gaps)}")
+                    raise RuntimeError(f"UI stalled: frames={frames}, max={max(gaps)}, step={gaps.index(max(gaps))}, draw_max={max(draws,default=0)}")
                 report.write_text(
                     f"PASS {count} camera changes, {frames} draws, "
+                    f"max draw {max(draws)*1000:.1f} ms, step {gaps.index(max(gaps))}, "
                     f"max callback interval {max(gaps) * 1000:.1f} ms, Qt {app.platformName()}\n",
                     "utf8",
                 )
@@ -65,6 +69,6 @@ def exercise(app, main, report: Path):
             report.write_text(traceback.format_exc(), "utf8")
             app.exit(1)
 
-    with watch_ui(report.parent, app):
+    with watch_ui(report.parent, app,timeout=3):
         C.QTimer.singleShot(180, advance)
         sys.exit(app.exec())

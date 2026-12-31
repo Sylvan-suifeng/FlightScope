@@ -7,6 +7,7 @@ from link import connection_hint
 
 
 def profiles(root):
+    sim = dict(local="", host="127.0.0.1", port=14660, mode="TCP", retry=True)
     try:
         data = json.loads((root / "connections.json").read_text("utf8"))
         for v in data["items"].values():
@@ -15,19 +16,21 @@ def profiles(root):
             ):
                 raise ValueError()
         if data["last"] in data["items"]:
+            data["items"].setdefault("本地仿真 SITL", sim)
             return data
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return {
         "last": "默认",
         "items": {
+            "本地仿真 SITL": sim,
             "默认": dict(
                 local="",
                 host="192.168.144.211",
                 port=14660,
                 mode="TCP + UDP",
                 retry=True,
-            )
+            ),
         },
     }
 
